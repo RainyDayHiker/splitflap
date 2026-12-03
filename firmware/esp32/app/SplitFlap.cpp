@@ -102,8 +102,10 @@ void SplitFlap::registerHandlers(SimpleWebServer &webServer)
 
 void SplitFlap::SetDisplayMessage(const String &message)
 {
+	bool emptyMessage = message.equals(EMPTY_DISPLAY);
+
 	// Always store non-empty messages (except all spaces) for restoration after quiet period
-	if (!message.equals(EMPTY_DISPLAY))
+	if (!emptyMessage)
 		lastMessage = message;
 
 	// Check if we're in quiet period
@@ -113,7 +115,7 @@ void SplitFlap::SetDisplayMessage(const String &message)
 		LocalTime::GetCurrentTime(&timeinfo);
 		if (Config::GetInstance()->IsTimeInQuietPeriod(&timeinfo))
 		{
-			if (!message.equals(EMPTY_DISPLAY))
+			if (!emptyMessage)
 			{
 				// During quiet period, don't update display (message already stored above)
 				return;
@@ -136,7 +138,7 @@ void SplitFlap::SetDisplayMessage(const String &message)
 	}
 	buf[NUM_MODULES] = '\0';
 
-	splitFlap.showString(buf, NUM_MODULES, false);
+	splitFlap.showString(buf, NUM_MODULES, emptyMessage /*force full rotation*/);
 }
 
 void SplitFlap::handleSetFlap(SimpleWebServer &webServer)
