@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -c \"import intelhex\")",
+      "Read(//c/Users/jeffr/.platformio/packages/tool-esptoolpy/**)",
+      "Bash(pip install *)",
+      "Read(//c/Users/jeffr/.platformio/penv/**)",
+      "Bash(\"C:/Users/jeffr/.platformio/penv/Scripts/python.exe\" -m pip install intelhex)"
+    ]
+  }
+}

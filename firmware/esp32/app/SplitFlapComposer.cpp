@@ -66,18 +66,6 @@ void SplitFlapComposer::run()
 {
 	while (1)
 	{
-		// Periodic heartbeat to track main loop iterations
-		static unsigned long lastLoopLog = 0;
-		static unsigned long loopCount = 0;
-		unsigned long loopStart = millis();
-		loopCount++;
-
-		if (loopStart - lastLoopLog > 5000) // Log every 5 seconds
-		{
-			logger.logf("[Loop] Heartbeat - iteration %lu at %lu ms", loopCount, loopStart);
-			lastLoopLog = loopStart;
-		}
-
 		// Yield to IDLE task at start of every iteration
 		vTaskDelay(pdMS_TO_TICKS(1));
 
@@ -113,23 +101,20 @@ void SplitFlapComposer::run()
 			unsigned long now = millis();
 			if (now - lastMqttLoop >= 500) // Call only every 500ms - reduced frequency to avoid watchdog
 			{
-				logger.log("[Loop] Before _mqttClient.loop()");
 				unsigned long mqttLoopStart = millis();
 				_mqttClient.loop(); // Process MQTT messages
-				unsigned long mqttLoopDuration = millis() - mqttLoopStart;
-				logger.logf("[Loop] After _mqttClient.loop() - took %lu ms", mqttLoopDuration);
 				lastMqttLoop = now;
 
 				// Log if MQTT loop takes too long (reduced threshold to detect issues earlier)
-				if (mqttLoopDuration > 100)
-				{
-					logger.logf("WARNING: MQTT loop took %lu ms", mqttLoopDuration);
-				}
-
+				unsigned long mqttLoopDuration = millis() - mqttLoopStart;
 				// Critical: Log if approaching watchdog timeout (typically 5000ms)
 				if (mqttLoopDuration > 2000)
 				{
 					logger.logf("CRITICAL: MQTT loop took %lu ms - watchdog risk!", mqttLoopDuration);
+				}
+				else if (mqttLoopDuration > 500)
+				{
+					logger.logf("WARNING: MQTT loop took %lu ms", mqttLoopDuration);
 				}
 			}
 		}
@@ -323,8 +308,8 @@ void SplitFlapComposer::PublishComposedMessage()
 
 	if (published)
 	{
-		logger.logf("Published split-flap message: '%s' to topic: %s",
-					composedMessage.c_str(), topic.c_str());
+		// logger.logf("Published split-flap message: '%s' to topic: %s",
+		// 			composedMessage.c_str(), topic.c_str());
 	}
 	else
 	{
@@ -410,7 +395,7 @@ void SplitFlapComposer::PublishTemporaryMessage()
 
 void SplitFlapComposer::OnDisplayMessage(const char *topic, const char *payload)
 {
-	logger.logf("SplitFlapComposer.OnDisplayMessage called with payload: %s", payload);
+	// logger.logf("SplitFlapComposer.OnDisplayMessage called with payload: %s", payload);
 
 	// Sanity check payload size (display is NUM_MODULES characters)
 	size_t payloadLen = strlen(payload);
@@ -518,8 +503,8 @@ void SplitFlapComposer::CheckAndUpdateTime()
 	// Check if the minute has changed
 	if (_lastPublishedMinute != timeinfo.tm_min)
 	{
-		logger.logf("Time changed from minute %d to %d, updating display",
-					_lastPublishedMinute, timeinfo.tm_min);
+		// logger.logf("Time changed from minute %d to %d, updating display",
+		// 			_lastPublishedMinute, timeinfo.tm_min);
 
 		// Update the time string (6 characters: "hh:mm " in 12-hour format)
 		struct tm timeinfo;

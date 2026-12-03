@@ -19,6 +19,8 @@
 #include <WiFi.h>
 #include <lwip/apps/sntp.h>
 #include <time.h>
+#include <esp_ping.h>
+#include <ping/ping_sock.h>
 
 #include "../core/logger.h"
 #include "../core/task.h"
@@ -67,6 +69,16 @@ private:
 	void updateDisplayStatus();
 	void ensureMDNS();
 	void stopMDNS();
+	void restartMDNS();
+
+	// WiFi health monitoring and recovery
+	void registerWiFiEvents();
+	void checkWiFiHealth();
+	void attemptWiFiRecovery();
+	bool pingGateway();
+	void logNetworkState(const char *context);
+	static const char *wifiStatusToString(wl_status_t status);
+	static const char *wifiEventToString(WiFiEvent_t event);
 
 	DisplayTask &displayTask;
 	SimpleWebServer &webServer;
@@ -80,4 +92,23 @@ private:
 	String lastStatusSSID;
 	wl_status_t lastWifiStatus;
 	bool mdnsStarted;
+
+	// Health monitoring state
+	uint32_t lastConnectedMillis;      // Last time WiFi was confirmed working
+	uint32_t disconnectedSinceMillis;  // When the current disconnect started
+	uint32_t lastHealthCheckMillis;    // Last time we did a health check
+	uint32_t lastGatewayPingMillis;    // Last time we pinged the gateway
+	uint32_t recoveryAttempts;         // Number of recovery attempts since last stable connection
+	bool gatewayReachable;             // Last known gateway ping result
+	uint32_t lastPeriodicLogMillis;    // For periodic state logging
+
+	static const uint32_t HEALTH_CHECK_INTERVAL_MS = 30000;        // Check health every 30s
+	static const uint32_t GATEWAY_PING_INTERVAL_MS = 60000;        // Ping gateway every 60s
+	static const uint32_t SOFT_RECONNECT_TIMEOUT_MS = 30000;       // Try soft reconnect after 30s disconnected
+	static const uint32_t HARD_RECONNECT_TIMEOUT_MS = 120000;      // Try hard reconnect after 2 min
+	static const uint32_t REBOOT_TIMEOUT_MS = 600000;              // Reboot after 10 min disconnected
+	static const uint32_t PERIODIC_LOG_INTERVAL_MS = 300000;       // Log full state every 5 min
+	static const uint32_t MDNS_RESTART_DELAY_MS = 2000;            // Wait 2s after connect before mDNS
+	uint32_t wifiConnectedAtMillis;    // When WiFi connected (for mDNS delay)
+	bool mdnsPendingStart;             // mDNS waiting for post-connect delay
 };
