@@ -1,5 +1,7 @@
 #pragma once
 #include <deque>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 #include "SimpleWebServer.h"
 #include "Network.h"
 #include "Config.h"
@@ -28,5 +30,6 @@ private:
 	void registerHandlers();
 
 	std::deque<std::string> logBuffer_;
+	SemaphoreHandle_t logBufferMutex_; // onLog runs on the serial task, getRecentLogs on the web server task
 	static constexpr size_t LOG_BUFFER_SIZE = 15;
 };

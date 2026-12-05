@@ -1,5 +1,6 @@
 #include "app.h"
 #include "LocalTime.h"
+#include "../core/semaphore_guard.h"
 
 App::App(SplitflapTask &splitflapTask, DisplayTask &displayTask, Logger &logger) : simpleWebServer(logger),
 																				   network(displayTask, simpleWebServer, logger),
@@ -7,6 +8,8 @@ App::App(SplitflapTask &splitflapTask, DisplayTask &displayTask, Logger &logger)
 																				   splitFlap(splitflapTask, logger),
 																				   splitFlapComposer(splitFlap, logger, 1) // Run on CPU 1 to avoid IDLE0 starvation
 {
+	logBufferMutex_ = xSemaphoreCreateMutex();
+	assert(logBufferMutex_ != NULL);
 }
 
 void App::begin()
@@ -57,6 +60,7 @@ void App::registerHandlers()
 
 void App::onLog(const std::string &msg)
 {
+	SemaphoreGuard lock(logBufferMutex_);
 	if (logBuffer_.size() >= LOG_BUFFER_SIZE)
 	{
 		logBuffer_.pop_front();
@@ -66,5 +70,6 @@ void App::onLog(const std::string &msg)
 
 std::vector<std::string> App::getRecentLogs() const
 {
+	SemaphoreGuard lock(logBufferMutex_);
 	return std::vector<std::string>(logBuffer_.begin(), logBuffer_.end());
 }

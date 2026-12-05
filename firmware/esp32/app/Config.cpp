@@ -1,6 +1,7 @@
 #include <LittleFS.h>
 
 #include "Config.h"
+#include "../core/semaphore_guard.h"
 
 #define CONFIG_FILENAME "/properties/config.json"
 
@@ -14,6 +15,8 @@ Config::Config(SimpleWebServer &webServer, Logger &logger) : Task("Config", 8192
 															 _dirty(false), _ready(false)
 {
 	configSingleton = this;
+	_stringMutex = xSemaphoreCreateMutex();
+	assert(_stringMutex != NULL);
 
 	// Defaults for properties
 	_tz = LocalTime::LosAngeles;
@@ -216,7 +219,7 @@ void Config::Save(JsonDocument *doc)
 	docRef["MqttEnabled"] = _mqttEnabled;
 
 	// Save MQTT settings
-	docRef["MqttBroker"] = _mqttBroker;
+	docRef["MqttBroker"] = GetMqttBroker();
 	docRef["MqttPort"] = _mqttPort;
 }
 
@@ -347,15 +350,24 @@ bool Config::SetMqttEnabled(bool enabled)
 	return true;
 }
 
+String Config::GetMqttBroker() const
+{
+	SemaphoreGuard lock(_stringMutex);
+	return _mqttBroker;
+}
+
 bool Config::SetMqttBroker(const String &broker)
 {
-	if (_mqttBroker == broker)
-		return false;
+	{
+		SemaphoreGuard lock(_stringMutex);
+		if (_mqttBroker == broker)
+			return false;
+		_mqttBroker = broker;
+	}
 
 	if (fVerboseLog)
 		logger.logf("Config: Setting MQTT broker to %s", broker.c_str());
 
-	_mqttBroker = broker;
 	_dirty = true;
 	return true;
 }

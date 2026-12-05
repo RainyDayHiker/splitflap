@@ -60,11 +60,15 @@ Network::Network(DisplayTask &display_task, SimpleWebServer &webServer, Logger &
 	  mdnsStarted(false),
 	  lastConnectedMillis(0),
 	  disconnectedSinceMillis(0),
-	  lastHealthCheckMillis(0),
 	  lastGatewayPingMillis(0),
+	  lastRecoveryAttemptMillis(0),
 	  recoveryAttempts(0),
+	  consecutivePingFailures(0),
+	  gatewayUnreachableSinceMillis(0),
 	  gatewayReachable(false),
 	  lastPeriodicLogMillis(0),
+	  gotIpEventCount(0),
+	  lastSeenGotIpEventCount(0),
 	  wifiConnectedAtMillis(0),
 	  mdnsPendingStart(false)
 {
@@ -133,8 +137,18 @@ void Network::Setup()
 	webServer.AddHandler("/fwlink", std::bind(&Network::HandleWifiSetup, this));			  // Microsoft wifi portal.
 	webServer.AddHandler("/hotspot-detect.html", std::bind(&Network::HandleWifiSetup, this)); // Apple wifi portal.
 
+	applyRadioSettings();
+}
+
+void Network::applyRadioSettings()
+{
+	// Disable WiFi sleep as it causes glitches on pin 39;
+	// see https://github.com/espressif/arduino-esp32/issues/4903#issuecomment-793187707
+	WiFi.setSleep(WIFI_PS_NONE);
+
 	// Current board's wifi antenna seems to be a bit weak, so reduce transmit power slightly to improve stability
 	// Could consider adding an external antenna: https://www.youtube.com/watch?v=CFhwLVzeMFA
+	// Must be re-applied whenever the radio is restarted (mode change / hard recovery), not just at boot.
 	WiFi.setTxPower(WIFI_POWER_11dBm);
 }
 
@@ -151,6 +165,7 @@ void Network::run()
 
 		// Monitor WiFi state and manage mDNS
 		wl_status_t currentStatus = WiFi.status();
+		uint32_t gotIpCount = gotIpEventCount;
 		if (currentStatus != lastWifiStatus)
 		{
 			logger.logf("wifi: Status changed: %s -> %s",
@@ -158,28 +173,22 @@ void Network::run()
 						wifiStatusToString(currentStatus));
 
 			if (currentStatus == WL_CONNECTED)
-			{
-				logger.logf("wifi: Connected to %s, IP: %s, RSSI: %d dBm",
-							WiFi.SSID().c_str(),
-							WiFi.localIP().toString().c_str(),
-							WiFi.RSSI());
-				wifiConnectedAtMillis = now;
-				mdnsPendingStart = true;   // Delay mDNS start
-				lastConnectedMillis = now;
-				disconnectedSinceMillis = 0;
-				recoveryAttempts = 0;
-				gatewayReachable = false;   // Will be verified on next ping
-			}
+				onWiFiConnected(now);
 			else if (lastWifiStatus == WL_CONNECTED)
-			{
-				logger.logf("wifi: Disconnected (was connected for %lu ms)",
-							now - lastConnectedMillis);
-				disconnectedSinceMillis = now;
-				stopMDNS();
-				mdnsPendingStart = false;
-			}
+				onWiFiDisconnected(now);
 			lastWifiStatus = currentStatus;
 		}
+		else if (currentStatus == WL_CONNECTED && gotIpCount != lastSeenGotIpEventCount)
+		{
+			// Disconnect + reconnect completed entirely between two polls; treat it as a fresh connection
+			logger.log("wifi: Reconnected between status polls");
+			onWiFiConnected(now);
+		}
+		lastSeenGotIpEventCount = gotIpCount;
+
+		// If we have never been connected (e.g. AP down at boot), start the disconnect clock so recovery still runs
+		if (currentStatus != WL_CONNECTED && disconnectedSinceMillis == 0 && !inConfigMode)
+			disconnectedSinceMillis = now;
 
 		// Delayed mDNS start after WiFi connects (give DHCP/stack time to stabilize)
 		if (mdnsPendingStart && currentStatus == WL_CONNECTED &&
@@ -254,6 +263,7 @@ void Network::ConfigModeStop(String ssid, String password)
 	if (dnsServer)
 	{
 		dnsServer->stop();
+		delete dnsServer;
 		dnsServer = nullptr;
 	}
 
@@ -262,6 +272,7 @@ void Network::ConfigModeStop(String ssid, String password)
 		WiFi.begin();
 	else
 		WiFi.begin(ssid.c_str(), password.c_str());
+	applyRadioSettings();
 }
 
 void Network::UpdateSSID(String ssid, String password)
@@ -443,6 +454,7 @@ void Network::registerWiFiEvents()
 			break;
 		}
 		case ARDUINO_EVENT_WIFI_STA_GOT_IP:
+			gotIpEventCount = gotIpEventCount + 1;
 			logger.logf("wifi-event: Got IP: %s, gateway: %s",
 						WiFi.localIP().toString().c_str(),
 						WiFi.gatewayIP().toString().c_str());
@@ -455,113 +467,138 @@ void Network::registerWiFiEvents()
 		} });
 }
 
+void Network::onWiFiConnected(uint32_t now)
+{
+	logger.logf("wifi: Connected to %s, IP: %s, RSSI: %d dBm",
+				WiFi.SSID().c_str(),
+				WiFi.localIP().toString().c_str(),
+				WiFi.RSSI());
+	wifiConnectedAtMillis = now;
+	mdnsPendingStart = true; // Delay mDNS (re)start
+	lastConnectedMillis = now;
+	disconnectedSinceMillis = 0;
+	consecutivePingFailures = 0;
+	lastGatewayPingMillis = now; // First gateway check one interval after connecting
+	// recoveryAttempts and gatewayUnreachableSinceMillis are intentionally NOT reset here: a link that
+	// re-associates but still can't reach the gateway must keep escalating. They reset on a successful ping.
+}
+
+void Network::onWiFiDisconnected(uint32_t now)
+{
+	logger.logf("wifi: Disconnected (was connected for %lu ms)", now - lastConnectedMillis);
+	disconnectedSinceMillis = now;
+	stopMDNS();
+	mdnsPendingStart = false;
+}
+
 void Network::checkWiFiHealth()
 {
 	uint32_t now = millis();
-	if (now - lastHealthCheckMillis < HEALTH_CHECK_INTERVAL_MS)
-		return;
-	lastHealthCheckMillis = now;
-
 	wl_status_t status = WiFi.status();
 
 	if (status == WL_CONNECTED)
 	{
-		// WiFi says connected - verify with a gateway ping periodically
-		if (now - lastGatewayPingMillis >= GATEWAY_PING_INTERVAL_MS)
-		{
-			lastGatewayPingMillis = now;
-			bool reachable = pingGateway();
-			if (reachable)
-			{
-				if (!gatewayReachable)
-				{
-					logger.log("wifi-health: Gateway now reachable");
-				}
-				gatewayReachable = true;
-				lastConnectedMillis = now;
-				recoveryAttempts = 0;
-			}
-			else
-			{
-				if (gatewayReachable)
-				{
-					logger.logf("wifi-health: Gateway UNREACHABLE (RSSI: %d dBm) - possible zombie connection",
-								WiFi.RSSI());
-				}
-				gatewayReachable = false;
+		// WiFi says connected - verify with a gateway ping. Re-check sooner after a failure.
+		uint32_t interval = consecutivePingFailures > 0 ? GATEWAY_PING_RETRY_INTERVAL_MS : GATEWAY_PING_INTERVAL_MS;
+		if (now - lastGatewayPingMillis < interval)
+			return;
 
-				// If gateway has been unreachable for a while, force reconnect
-				if (now - lastConnectedMillis > SOFT_RECONNECT_TIMEOUT_MS)
-				{
-					logger.log("wifi-health: Gateway unreachable too long, forcing WiFi reconnect");
-					attemptWiFiRecovery();
-				}
+		bool reachable = pingGateway(); // Blocks ~3s
+		now = millis();
+		lastGatewayPingMillis = now;
+
+		if (reachable)
+		{
+			if (!gatewayReachable || consecutivePingFailures > 0)
+				logger.logf("wifi-health: Gateway reachable (after %lu failed pings)", consecutivePingFailures);
+			gatewayReachable = true;
+			consecutivePingFailures = 0;
+			gatewayUnreachableSinceMillis = 0;
+			lastConnectedMillis = now;
+			recoveryAttempts = 0;
+		}
+		else
+		{
+			consecutivePingFailures++;
+			gatewayReachable = false;
+			if (gatewayUnreachableSinceMillis == 0)
+				gatewayUnreachableSinceMillis = now;
+
+			logger.logf("wifi-health: Gateway ping failed (%lu in a row, RSSI: %d dBm)",
+						consecutivePingFailures, WiFi.RSSI());
+
+			if (now - gatewayUnreachableSinceMillis > REBOOT_TIMEOUT_MS)
+			{
+				rebootForRecovery("gateway unreachable too long");
+			}
+			else if (consecutivePingFailures >= PING_FAILURES_BEFORE_RECOVERY)
+			{
+				logger.log("wifi-health: Gateway unreachable - possible zombie connection, forcing reconnect");
+				consecutivePingFailures = 0;
+				attemptWiFiRecovery();
 			}
 		}
 
-		// Log RSSI periodically within the health check
 		int rssi = WiFi.RSSI();
 		if (rssi > 0)
-		{
-			// RSSI > 0 is invalid, WiFi may be in weird state
 			logger.logf("wifi-health: Invalid RSSI: %d - connection may be stale", rssi);
-		}
 		else if (rssi < -80)
-		{
 			logger.logf("wifi-health: Weak signal: %d dBm", rssi);
-		}
+		return;
 	}
-	else if (!inConfigMode && disconnectedSinceMillis > 0)
-	{
-		// WiFi is disconnected - escalating recovery
-		uint32_t disconnectedFor = now - disconnectedSinceMillis;
 
-		if (disconnectedFor > REBOOT_TIMEOUT_MS)
-		{
-			logger.logf("wifi-health: Disconnected for %lu ms (%lu attempts) - WOULD REBOOT (disabled)",
-						disconnectedFor, recoveryAttempts);
-			logNetworkState("reboot-candidate");
-			// Reboot logic disabled for now - uncomment to enable automatic recovery reboot
-			// vTaskDelay(pdMS_TO_TICKS(1000)); // Give logger time to flush
-			// ESP.restart();
-		}
-		else if (disconnectedFor > HARD_RECONNECT_TIMEOUT_MS && recoveryAttempts >= 2)
-		{
-			logger.logf("wifi-health: Disconnected for %lu ms, attempt %lu - hard reconnect",
-						disconnectedFor, recoveryAttempts);
-			attemptWiFiRecovery();
-		}
-		else if (disconnectedFor > SOFT_RECONNECT_TIMEOUT_MS && recoveryAttempts == 0)
-		{
-			logger.logf("wifi-health: Disconnected for %lu ms - soft reconnect",
-						disconnectedFor);
-			attemptWiFiRecovery();
-		}
+	if (inConfigMode || disconnectedSinceMillis == 0)
+		return;
+
+	// WiFi is disconnected. Give the framework's auto-reconnect a head start, then retry
+	// ourselves every RECOVERY_RETRY_INTERVAL_MS (soft first, then hard), then reboot.
+	uint32_t disconnectedFor = now - disconnectedSinceMillis;
+
+	if (disconnectedFor > REBOOT_TIMEOUT_MS)
+	{
+		rebootForRecovery("disconnected too long");
+	}
+	else if (disconnectedFor > SOFT_RECONNECT_TIMEOUT_MS &&
+			 now - lastRecoveryAttemptMillis >= RECOVERY_RETRY_INTERVAL_MS)
+	{
+		logger.logf("wifi-health: Disconnected for %lu ms (status %s)",
+					disconnectedFor, wifiStatusToString(status));
+		attemptWiFiRecovery();
 	}
 }
 
 void Network::attemptWiFiRecovery()
 {
 	recoveryAttempts++;
+	lastRecoveryAttemptMillis = millis();
 	logger.logf("wifi-recovery: Attempt %lu", recoveryAttempts);
 	logNetworkState("recovery");
 
-	if (recoveryAttempts <= 2)
+	if (recoveryAttempts <= SOFT_RECOVERY_ATTEMPTS)
 	{
-		// Soft recovery: just call WiFi.reconnect()
+		// Soft recovery: drop the association and reconnect with the same radio state
 		logger.log("wifi-recovery: Soft reconnect (WiFi.reconnect)");
-		WiFi.reconnect();
+		if (!WiFi.reconnect())
+			logger.log("wifi-recovery: WiFi.reconnect() returned failure");
 	}
 	else
 	{
-		// Hard recovery: full disconnect/reconnect cycle
-		logger.log("wifi-recovery: Hard reconnect (disconnect + begin)");
-		WiFi.disconnect(true);  // true = erase AP credentials from current session
+		// Hard recovery: turn the STA radio off and back on, then reconnect with stored credentials
+		logger.log("wifi-recovery: Hard reconnect (radio off/on + begin)");
+		WiFi.disconnect(true); // true = turn the STA radio off (credentials are kept)
 		vTaskDelay(pdMS_TO_TICKS(1000));
 		WiFi.mode(WIFI_STA);
-		WiFi.setSleep(WIFI_PS_NONE);
-		WiFi.begin();  // Reconnect using stored credentials
+		WiFi.begin(); // Reconnect using stored credentials
+		applyRadioSettings();
 	}
+}
+
+void Network::rebootForRecovery(const char *reason)
+{
+	logger.logf("wifi-health: Rebooting to recover network (%s, %lu recovery attempts)", reason, recoveryAttempts);
+	logNetworkState("reboot");
+	vTaskDelay(pdMS_TO_TICKS(2000)); // Give the serial task time to flush logs
+	ESP.restart();
 }
 
 bool Network::pingGateway()

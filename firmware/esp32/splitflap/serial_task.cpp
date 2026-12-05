@@ -102,8 +102,11 @@ void SerialTask::log(const char *msg)
 	snprintf(buffer, sizeof(buffer), "[%lu] %s", millis(), msg);
 	std::string *msg_str = new std::string(buffer);
 
-	// Put string in queue (or drop if full to avoid blocking)
-	xQueueSendToBack(log_queue_, &msg_str, 0);
+	// Put string in queue (or drop if full to avoid blocking). If dropped, we still own it and must free it.
+	if (xQueueSendToBack(log_queue_, &msg_str, 0) != pdTRUE)
+	{
+		delete msg_str;
+	}
 }
 
 void SerialTask::setLogInterface(Log *logInterface)

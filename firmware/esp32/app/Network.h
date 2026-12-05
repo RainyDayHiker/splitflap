@@ -73,8 +73,12 @@ private:
 
 	// WiFi health monitoring and recovery
 	void registerWiFiEvents();
+	void onWiFiConnected(uint32_t now);
+	void onWiFiDisconnected(uint32_t now);
 	void checkWiFiHealth();
 	void attemptWiFiRecovery();
+	void rebootForRecovery(const char *reason);
+	void applyRadioSettings();
 	bool pingGateway();
 	void logNetworkState(const char *context);
 	static const char *wifiStatusToString(wl_status_t status);
@@ -96,17 +100,26 @@ private:
 	// Health monitoring state
 	uint32_t lastConnectedMillis;      // Last time WiFi was confirmed working
 	uint32_t disconnectedSinceMillis;  // When the current disconnect started
-	uint32_t lastHealthCheckMillis;    // Last time we did a health check
 	uint32_t lastGatewayPingMillis;    // Last time we pinged the gateway
-	uint32_t recoveryAttempts;         // Number of recovery attempts since last stable connection
+	uint32_t lastRecoveryAttemptMillis; // Last time attemptWiFiRecovery() ran
+	uint32_t recoveryAttempts;         // Recovery attempts since the gateway was last confirmed reachable
+	uint32_t consecutivePingFailures;  // Gateway pings failed in a row
+	uint32_t gatewayUnreachableSinceMillis; // When gateway pings started failing (0 = reachable)
 	bool gatewayReachable;             // Last known gateway ping result
 	uint32_t lastPeriodicLogMillis;    // For periodic state logging
 
-	static const uint32_t HEALTH_CHECK_INTERVAL_MS = 30000;        // Check health every 30s
-	static const uint32_t GATEWAY_PING_INTERVAL_MS = 60000;        // Ping gateway every 60s
-	static const uint32_t SOFT_RECONNECT_TIMEOUT_MS = 30000;       // Try soft reconnect after 30s disconnected
-	static const uint32_t HARD_RECONNECT_TIMEOUT_MS = 120000;      // Try hard reconnect after 2 min
-	static const uint32_t REBOOT_TIMEOUT_MS = 600000;              // Reboot after 10 min disconnected
+	// Incremented from the WiFi event task on every GOT_IP so run() can detect a
+	// disconnect/reconnect that completed between its 1s status polls.
+	volatile uint32_t gotIpEventCount;
+	uint32_t lastSeenGotIpEventCount;
+
+	static const uint32_t GATEWAY_PING_INTERVAL_MS = 60000;        // Ping gateway every 60s while healthy
+	static const uint32_t GATEWAY_PING_RETRY_INTERVAL_MS = 10000;  // Re-ping every 10s after a failure
+	static const uint32_t PING_FAILURES_BEFORE_RECOVERY = 3;       // Consecutive failed pings before forcing a reconnect
+	static const uint32_t SOFT_RECONNECT_TIMEOUT_MS = 30000;       // Give the framework's auto-reconnect 30s before we step in
+	static const uint32_t RECOVERY_RETRY_INTERVAL_MS = 30000;      // Then retry (escalating) every 30s
+	static const uint32_t SOFT_RECOVERY_ATTEMPTS = 2;              // Attempts 1..2 are soft, 3+ are hard (radio restart)
+	static const uint32_t REBOOT_TIMEOUT_MS = 600000;              // Reboot after 10 min disconnected / gateway unreachable
 	static const uint32_t PERIODIC_LOG_INTERVAL_MS = 300000;       // Log full state every 5 min
 	static const uint32_t MDNS_RESTART_DELAY_MS = 2000;            // Wait 2s after connect before mDNS
 	uint32_t wifiConnectedAtMillis;    // When WiFi connected (for mDNS delay)

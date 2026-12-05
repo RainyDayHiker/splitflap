@@ -1,5 +1,7 @@
 #pragma once
 #include <ArduinoJson.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 #include "../core/task.h"
 
 #include "SimpleWebServer.h"
@@ -47,6 +49,7 @@ private:
 	bool _autoStatusUpdatesEnabled;
 	bool _mqttEnabled;
 	String _mqttBroker;
+	SemaphoreHandle_t _stringMutex; // Guards String members: written by web/config tasks, read by the composer task
 	int _mqttPort;
 
 public:
@@ -71,7 +74,7 @@ public:
 	// MQTT settings
 	bool GetMqttEnabled() const { return _mqttEnabled; }
 	bool SetMqttEnabled(bool enabled);
-	String GetMqttBroker() const { return _mqttBroker; }
+	String GetMqttBroker() const;
 	bool SetMqttBroker(const String &broker);
 
 	int GetMqttPort() const { return _mqttPort; }

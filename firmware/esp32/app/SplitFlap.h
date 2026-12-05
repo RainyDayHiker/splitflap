@@ -44,6 +44,8 @@ private:
 
 	// Last non-empty message to restore after quiet period
 	String lastMessage;
+	// SetDisplayMessage is called from both this task and the SplitFlapComposer task
+	SemaphoreHandle_t displayMutex;
 
 	// Builds the JSON state string for /splitflap/state.json
 	String buildStateJson();

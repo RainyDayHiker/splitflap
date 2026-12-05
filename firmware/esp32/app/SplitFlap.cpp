@@ -16,6 +16,7 @@
 #include "SplitFlap.h"
 
 #include "LocalTime.h"
+#include "../core/semaphore_guard.h"
 #include "Config.h"
 #include "SimpleWebServer.h"
 #include <ArduinoJson.h>
@@ -41,6 +42,8 @@ SplitFlap::SplitFlap(SplitflapTask &splitflapTask, Logger &logger, const uint8_t
 																							  logger(logger),
 																							  lastMessage(EMPTY_DISPLAY)
 {
+	displayMutex = xSemaphoreCreateMutex();
+	assert(displayMutex != NULL);
 }
 
 void SplitFlap::run()
@@ -66,7 +69,12 @@ void SplitFlap::run()
 			else if (!isInQuietPeriod && wasInQuietPeriod)
 			{
 				logger.log("Exiting quiet period, restoring last message");
-				SetDisplayMessage(lastMessage);
+				String toRestore;
+				{
+					SemaphoreGuard lock(displayMutex);
+					toRestore = lastMessage;
+				}
+				SetDisplayMessage(toRestore);
 			}
 
 			wasInQuietPeriod = isInQuietPeriod;
@@ -102,6 +110,7 @@ void SplitFlap::registerHandlers(SimpleWebServer &webServer)
 
 void SplitFlap::SetDisplayMessage(const String &message)
 {
+	SemaphoreGuard lock(displayMutex);
 	bool emptyMessage = message.equals(EMPTY_DISPLAY);
 
 	// Always store non-empty messages (except all spaces) for restoration after quiet period
