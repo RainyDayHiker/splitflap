@@ -28,7 +28,9 @@ SplitFlapComposer::SplitFlapComposer(SplitFlap &splitFlap, Logger &logger, const
 	  _pendingDisplayMessage(""),
 	  _hasPendingDisplayMessage(false),
 	  _lastDisplayUpdateMillis(0),
-	  _lastPublishedMinute(-1)
+	  _lastPublishedMinute(-1),
+	  _composedDirty(false),
+	  _lastComposedPublishMillis(0)
 {
 	logger.logf("MQTT Broker setup: %s:%d", Config::GetInstance()->GetMqttBroker().c_str(), Config::GetInstance()->GetMqttPort());
 	if (Config::GetInstance()->GetMqttEnabled())
@@ -146,6 +148,9 @@ void SplitFlapComposer::run()
 		} // Check if time has changed and update display if needed
 		CheckAndUpdateTime();
 
+		// If the clock isn't showing, flush deferred data updates at most once a minute
+		ProcessDeferredComposedUpdate();
+
 		// Process any pending display updates with throttling
 		ProcessPendingDisplayUpdate();
 
@@ -201,8 +206,8 @@ void SplitFlapComposer::OnHandicapMessage(const char *topic, const char *payload
 		if (_handicapString.length() > 6)
 			_handicapString = _handicapString.substring(0, 6);
 
-		// Publish the composed message
-		PublishComposedMessage();
+		// Defer publishing; it goes out with the next minute update
+		RequestComposedUpdate();
 	}
 	else
 	{
@@ -264,8 +269,8 @@ void SplitFlapComposer::OnWeatherMessage(const char *topic, const char *payload)
 		char conditionChar = MapConditionCodeToChar(_latestConditionCode, _latestWindSpeed);
 		_weatherString = "  " + String(tempBuf) + conditionChar;
 
-		// Publish the composed message
-		PublishComposedMessage();
+		// Defer publishing; it goes out with the next minute update
+		RequestComposedUpdate();
 	}
 	else
 	{
@@ -273,8 +278,33 @@ void SplitFlapComposer::OnWeatherMessage(const char *topic, const char *payload)
 	}
 }
 
+void SplitFlapComposer::RequestComposedUpdate()
+{
+	_composedDirty = true;
+}
+
+void SplitFlapComposer::ProcessDeferredComposedUpdate()
+{
+	if (!_composedDirty)
+		return;
+
+	// While the clock is showing, CheckAndUpdateTime publishes on each minute rollover
+	// and picks up any pending data changes, so there is nothing to do here.
+	if (LocalTime::HasTimeSyncHappened())
+		return;
+
+	if (millis() - _lastComposedPublishMillis >= MAX_COMPOSED_UPDATE_INTERVAL_MS)
+	{
+		PublishComposedMessage();
+	}
+}
+
 void SplitFlapComposer::PublishComposedMessage()
 {
+	// Any pending data changes are included in this publish
+	_composedDirty = false;
+	_lastComposedPublishMillis = millis();
+
 	// Skip if a temporary message is active
 	if (_hasTemporaryMessage)
 	{
@@ -460,8 +490,8 @@ void SplitFlapComposer::OnStockMessage(const char *topic, const char *payload)
 		snprintf(priceBuf, sizeof(priceBuf), "%5.1f", _latestStockPrice);
 		_stockString = String(priceBuf) + (_latestStockIsUp ? "a" : "b");
 
-		// Publish the composed message
-		PublishComposedMessage();
+		// Defer publishing; it goes out with the next minute update
+		RequestComposedUpdate();
 	}
 	else
 	{

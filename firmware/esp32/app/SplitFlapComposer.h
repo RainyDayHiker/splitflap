@@ -67,8 +67,17 @@ private:
 	// Time tracking for periodic updates
 	int _lastPublishedMinute;
 
+	// Debouncing of composed (time/handicap/stock/weather) updates.
+	// Data messages only mark the composed message dirty; it is published on the next
+	// minute rollover while the clock is showing, or at most once a minute otherwise.
+	bool _composedDirty;
+	unsigned long _lastComposedPublishMillis;
+	static const unsigned long MAX_COMPOSED_UPDATE_INTERVAL_MS = 60 * 1000;
+
 	// Publish the composed message
 	void PublishComposedMessage();
+	void RequestComposedUpdate();
+	void ProcessDeferredComposedUpdate();
 	void PublishTemporaryMessage();
 	void ProcessPendingDisplayUpdate();
 	void CheckAndUpdateTime();
